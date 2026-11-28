@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:remote_logging_example/ui/diagnostic_dashboard_page.dart';
 
 /// Root widget configuring application themes and the main diagnostic screen.

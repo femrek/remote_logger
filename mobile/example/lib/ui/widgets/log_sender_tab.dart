@@ -1,5 +1,5 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_remote_logging/flutter_remote_logging.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:remote_logging_example/controllers/diagnostic_controller.dart';
 import 'package:remote_logging_example/ui/widgets/live_console_view.dart';
 

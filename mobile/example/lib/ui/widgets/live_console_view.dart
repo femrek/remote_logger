@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:remote_logging_example/controllers/diagnostic_controller.dart';
 import 'package:remote_logging_example/models/console_log_item.dart';
 

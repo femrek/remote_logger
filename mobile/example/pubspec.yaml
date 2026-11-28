@@ -13,6 +13,7 @@ dependencies:
   flutter_remote_logging:
     path: ../flutter_remote_logging
   logging: ^1.2.0
+  material_ui: ^1.11.1
   remote_logging:
     path: ../remote_logging
 

@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dart_network_layer_dio/dart_network_layer_dio.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_remote_logging/flutter_remote_logging.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:remote_logging_example/models/console_log_item.dart';
 import 'package:remote_logging_example/utils/jwt_helper.dart';
 
@@ -90,7 +90,7 @@ class DiagnosticController extends ChangeNotifier {
     );
 
     try {
-      bool supported = false;
+      var supported = false;
       try {
         supported = await provider.isSupported();
         addConsoleLog(

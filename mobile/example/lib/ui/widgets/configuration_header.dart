@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:remote_logging_example/controllers/diagnostic_controller.dart';
 
 /// Top header card containing connection configuration and remote logging control buttons.
