@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dart_network_layer_core/dart_network_layer_core.dart';
 import 'package:remote_logging/remote_logging.dart';
 import 'package:remote_logging/src/remote/auth_service.dart';
@@ -114,12 +116,13 @@ final class RemoteLogging {
       _config.logSendLevel,
       _config.logPrintLevel,
     );
-    Logger.root.onRecord.listen((record) {
+    _recordSubscription = Logger.root.onRecord.listen((record) {
       if (onLog != null) onLog(record);
       _onLog(record);
     });
   }
 
+  StreamSubscription<LogRecord>? _recordSubscription;
   final LogSenderService _logSenderService;
   final DeviceDataGenerator _deviceDataGenerator;
   final OnError? _onError;
@@ -232,7 +235,10 @@ final class RemoteLogging {
   /// If [flush] is `true` (the default), any pending logs in the queue are
   /// sent before the service stops.
   Future<void> stop({bool flush = true}) async {
+    await _recordSubscription?.cancel();
+    _recordSubscription = null;
     await _logSenderService.stop(flush: flush);
+    await disposeInternalLogger();
     RemoteLoggingInit._reset();
   }
 
@@ -268,7 +274,7 @@ class LocalLogging {
   }) : _config = config {
     Logger.root.level = _config.logPrintLevel;
 
-    Logger.root.onRecord.listen((record) {
+    _recordSubscription = Logger.root.onRecord.listen((record) {
       if (onLog != null) onLog(record);
       _onLog(record);
     });
@@ -276,6 +282,7 @@ class LocalLogging {
     initInternalLogger(config);
   }
 
+  StreamSubscription<LogRecord>? _recordSubscription;
   LocalLoggingConfig _config;
 
   /// Gets the current configuration.
@@ -297,6 +304,9 @@ class LocalLogging {
   /// Stops local logging and resets the initialization state so
   /// [RemoteLoggingInit.initLocal] can be called again if needed.
   void stop() {
+    unawaited(_recordSubscription?.cancel());
+    _recordSubscription = null;
+    unawaited(disposeInternalLogger());
     RemoteLoggingInit._reset();
   }
 

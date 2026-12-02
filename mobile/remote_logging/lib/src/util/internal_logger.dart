@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
 import 'package:remote_logging/src/config/base_logging_config.dart';
@@ -5,10 +7,19 @@ import 'package:remote_logging/src/config/base_logging_config.dart';
 @internal
 final Logger internalLog = _InternalLogger()._logger;
 
+StreamSubscription<LogRecord>? _internalLogSubscription;
+
 @internal
 void initInternalLogger(BaseLoggingConfig config) {
+  unawaited(_internalLogSubscription?.cancel());
   internalLog.level = config.remoteLoggingLibraryLogPrintLevel;
-  internalLog.onRecord.listen(config.logPrinter);
+  _internalLogSubscription = internalLog.onRecord.listen(config.logPrinter);
+}
+
+@internal
+Future<void> disposeInternalLogger() async {
+  await _internalLogSubscription?.cancel();
+  _internalLogSubscription = null;
 }
 
 class _InternalLogger {
