@@ -28,7 +28,7 @@ Add `flutter_remote_logging` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  flutter_remote_logging: ^0.0.2
+  flutter_remote_logging: ^0.1.0
 ```
 
 ---
