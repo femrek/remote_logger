@@ -115,7 +115,6 @@ final class LogSenderService {
 
     _invoker = invoker;
     _authService = authService;
-    _isStarted = true;
 
     final localRepository = _localRepository;
     if (localRepository != null) {
@@ -137,16 +136,29 @@ final class LogSenderService {
       try {
         final unsent = await localRepository.getUnsentLogs();
         if (unsent.isNotEmpty) {
-          internalLog.info(
-            'Loaded ${unsent.length} unsent logs from local repository',
-          );
-          _queue.insertAll(0, unsent);
+          await _withCopyLock(() {
+            final existingIds = _queue.map((log) => log.id).toSet();
+            final uniqueUnsent = <ServerLog>[];
+            for (final log in unsent) {
+              if (existingIds.add(log.id)) {
+                uniqueUnsent.add(log);
+              }
+            }
+            if (uniqueUnsent.isNotEmpty) {
+              internalLog.info(
+                'Loaded ${uniqueUnsent.length} unsent logs from local '
+                'repository',
+              );
+              _queue.insertAll(0, uniqueUnsent);
+            }
+          });
         }
       } on Object catch (e, s) {
         internalLog.warning('Failed to load unsent logs', e, s);
       }
     }
 
+    _isStarted = true;
     await _sendAll();
 
     _subscription = Stream<void>.periodic(_syncInterval).listen((_) async {
@@ -389,6 +401,10 @@ final class LogSenderService {
 
   void _removeLocalLogs(List<ServerLog> logs) {
     final ids = logs.map((l) => l.id).toList();
+    if (_pendingLocalWrites.isNotEmpty) {
+      final idSet = ids.toSet();
+      _pendingLocalWrites.removeWhere((l) => idSet.contains(l.id));
+    }
     unawaited(
       _localRepository?.removeLogs(ids).catchError((Object e, StackTrace s) {
         internalLog.warning(

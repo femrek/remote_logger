@@ -177,7 +177,7 @@ packages:
       path: "../flutter_remote_logging"
       relative: true
     source: path
-    version: "0.0.2"
+    version: "0.1.0"
   flutter_test:
     dependency: "direct dev"
     description: flutter
@@ -450,7 +450,7 @@ packages:
       path: "../remote_logging"
       relative: true
     source: path
-    version: "0.0.5"
+    version: "0.1.0"
   shared_preferences:
     dependency: transitive
     description:

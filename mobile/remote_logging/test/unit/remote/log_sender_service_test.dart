@@ -9,6 +9,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:remote_logging/remote_logging.dart';
 import 'package:remote_logging/src/remote/auth_service.dart';
 import 'package:remote_logging/src/remote/log_sender_service.dart';
+import 'package:remote_logging/src/remote/request/request_log_batch.dart';
 import 'package:test/test.dart';
 
 // ---------------------------------------------------------------------------
@@ -35,8 +36,9 @@ class _NeverInvoker implements INetworkInvoker {
 
 /// Concrete AuthService whose [getValidAccessToken] never calls the network.
 class _StubAuthService extends AuthService {
-  _StubAuthService()
-    : super(
+  _StubAuthService({Future<String?> Function()? onGetToken})
+    : _onGetToken = onGetToken,
+      super(
         config: const RemoteLoggingConfig(
           gatewayUrl: 'http://stub.test',
           channelId: 'stub',
@@ -57,8 +59,40 @@ class _StubAuthService extends AuthService {
         invoker: _NeverInvoker(),
       );
 
+  final Future<String?> Function()? _onGetToken;
+
   @override
-  Future<String?> getValidAccessToken() async => 'test-token';
+  Future<String?> getValidAccessToken() async =>
+      _onGetToken != null ? _onGetToken() : 'test-token';
+}
+
+/// In-memory [LocalLogRepository] double for testing real persistence flows.
+class _InMemoryLocalLogRepository implements LocalLogRepository {
+  _InMemoryLocalLogRepository([Iterable<ServerLog> initial = const []]) {
+    for (final log in initial) {
+      _store[log.id] = log;
+    }
+  }
+
+  final Map<String, ServerLog> _store = {};
+
+  @override
+  Future<void> saveLogs(List<ServerLog> logs) async {
+    for (final log in logs) {
+      _store[log.id] = log;
+    }
+  }
+
+  @override
+  Future<List<ServerLog>> getUnsentLogs() async => _store.values.toList();
+
+  @override
+  Future<void> removeLogs(List<String> logIds) async {
+    logIds.forEach(_store.remove);
+  }
+
+  @override
+  Future<int> trimLogs({int? maxCount, Duration? maxAge}) async => 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -590,6 +624,204 @@ void main() {
         verify(() => mockInvoker.send<IgnoredSchema>(any())).called(3);
         await service.stop(flush: false);
       });
+    });
+
+    group('duplicate prevention', () {
+      test(
+        'logs enqueued before start() with immediate local persistence '
+        '(writeFlushInterval: Duration.zero) are sent exactly once',
+        () async {
+          const immediateConfig = RemoteLoggingConfig(
+            gatewayUrl: 'http://test.com',
+            channelId: 'ch',
+            localLogRetention: LocalLogRetentionConfig(
+              writeFlushInterval: Duration.zero,
+            ),
+          );
+          final repo = _InMemoryLocalLogRepository();
+          final sentLogs = <ServerLog>[];
+
+          when(() => mockInvoker.send<IgnoredSchema>(any())).thenAnswer((
+            inv,
+          ) async {
+            final req = inv.positionalArguments.first as RequestLogBatch;
+            sentLogs.addAll(req.logs);
+            return _successResult();
+          });
+
+          final service =
+              _makeService(
+                  config: immediateConfig,
+                  localRepository: repo,
+                )
+                ..enqueue(_makeRecord(message: 'startup 1'))
+                ..enqueue(_makeRecord(message: 'startup 2'))
+                ..enqueue(_makeRecord(message: 'startup 3'));
+          await Future<void>.delayed(Duration.zero);
+
+          // All 3 logs are already persisted in local storage before start().
+          expect((await repo.getUnsentLogs()).length, equals(3));
+
+          await service.start(
+            invoker: mockInvoker,
+            authService: stubAuthService,
+          );
+          await Future<void>.delayed(Duration.zero);
+
+          expect(
+            sentLogs.map((l) => l.message).toList(),
+            equals(['startup 1', 'startup 2', 'startup 3']),
+          );
+          expect(sentLogs.map((l) => l.id).toSet().length, equals(3));
+          expect(await repo.getUnsentLogs(), isEmpty);
+
+          await service.stop(flush: false);
+        },
+      );
+
+      test(
+        'SEVERE log enqueued before start() does not duplicate buffered '
+        'startup logs',
+        () async {
+          final repo = _InMemoryLocalLogRepository();
+          final sentLogs = <ServerLog>[];
+
+          when(() => mockInvoker.send<IgnoredSchema>(any())).thenAnswer((
+            inv,
+          ) async {
+            final req = inv.positionalArguments.first as RequestLogBatch;
+            sentLogs.addAll(req.logs);
+            return _successResult();
+          });
+
+          final service = _makeService(localRepository: repo)
+            ..enqueue(_makeRecord(message: 'info 1'))
+            ..enqueue(_makeRecord(message: 'info 2'))
+            ..enqueue(_makeRecord(message: 'fatal', level: Level.SEVERE));
+          await Future<void>.delayed(Duration.zero);
+
+          // SEVERE triggered immediate flushLocalStorage() for all 3 logs.
+          expect((await repo.getUnsentLogs()).length, equals(3));
+
+          await service.start(
+            invoker: mockInvoker,
+            authService: stubAuthService,
+          );
+          await Future<void>.delayed(Duration.zero);
+
+          expect(
+            sentLogs.map((l) => l.message).toList(),
+            equals(['info 1', 'info 2', 'fatal']),
+          );
+          expect(sentLogs.map((l) => l.id).toSet().length, equals(3));
+
+          await service.stop(flush: false);
+        },
+      );
+
+      test(
+        'pre-existing unsent logs are prepended before startup logs without '
+        'duplicating startup logs',
+        () async {
+          final prev1 = ServerLog(
+            id: 'prev-1',
+            timestamp: DateTime(2024),
+            loggerName: 'Prev',
+            message: 'prev 1',
+            level: 'INFO',
+            zone: 'root',
+          );
+          final prev2 = ServerLog(
+            id: 'prev-2',
+            timestamp: DateTime(2024, 1, 2),
+            loggerName: 'Prev',
+            message: 'prev 2',
+            level: 'INFO',
+            zone: 'root',
+          );
+          final repo = _InMemoryLocalLogRepository([prev1, prev2]);
+          final sentLogs = <ServerLog>[];
+
+          when(() => mockInvoker.send<IgnoredSchema>(any())).thenAnswer((
+            inv,
+          ) async {
+            final req = inv.positionalArguments.first as RequestLogBatch;
+            sentLogs.addAll(req.logs);
+            return _successResult();
+          });
+
+          final service = _makeService(localRepository: repo)
+            ..enqueue(_makeRecord(message: 'new 1'))
+            ..enqueue(_makeRecord(message: 'new 2'));
+          await service.flushLocalStorage();
+
+          await service.start(
+            invoker: mockInvoker,
+            authService: stubAuthService,
+          );
+          await Future<void>.delayed(Duration.zero);
+
+          expect(
+            sentLogs.map((l) => l.message).toList(),
+            equals(['prev 1', 'prev 2', 'new 1', 'new 2']),
+          );
+          expect(sentLogs.map((l) => l.id).toSet().length, equals(4));
+          expect(await repo.getUnsentLogs(), isEmpty);
+
+          await service.stop(flush: false);
+        },
+      );
+
+      test(
+        'log enqueued while awaiting access token is not written back to '
+        'local storage after successful send',
+        () async {
+          final repo = _InMemoryLocalLogRepository();
+          final sentLogs = <ServerLog>[];
+
+          when(() => mockInvoker.send<IgnoredSchema>(any())).thenAnswer((
+            inv,
+          ) async {
+            final req = inv.positionalArguments.first as RequestLogBatch;
+            sentLogs.addAll(req.logs);
+            return _successResult();
+          });
+
+          late LogSenderService service;
+          var injected = false;
+          final delayedAuth = _StubAuthService(
+            onGetToken: () async {
+              if (!injected) {
+                injected = true;
+                // Enqueue a log after _sendAll()'s initial flushLocalStorage()
+                // and before _drainQueue().
+                service.enqueue(_makeRecord(message: 'during token fetch'));
+              }
+              return 'test-token';
+            },
+          );
+
+          service = _makeService(localRepository: repo);
+          await service.start(
+            invoker: mockInvoker,
+            authService: delayedAuth,
+          );
+
+          service.enqueue(_makeRecord(message: 'before flush'));
+          await service.flush();
+          // Simulate debounce timer firing or app stopping later.
+          await service.flushLocalStorage();
+
+          expect(
+            sentLogs.map((l) => l.message).toList(),
+            equals(['before flush', 'during token fetch']),
+          );
+          // Neither already-sent log should remain in local storage.
+          expect(await repo.getUnsentLogs(), isEmpty);
+
+          await service.stop(flush: false);
+        },
+      );
     });
 
     group('stop()', () {
