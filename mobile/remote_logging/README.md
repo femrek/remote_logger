@@ -25,7 +25,7 @@ Add `remote_logging` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  remote_logging: ^0.1.0
+  remote_logging: ^0.2.0
 ```
 
 Or install with `dart pub`:

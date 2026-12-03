@@ -326,85 +326,89 @@ void main() {
       );
     });
 
-    test('does nothing when maxCount is 0 and maxAge is Duration.zero',
-        () async {
-      await repository.saveLogs([
-        ServerLog(
-          id: 'old',
+    test(
+      'does nothing when maxCount is 0 and maxAge is Duration.zero',
+      () async {
+        await repository.saveLogs([
+          ServerLog(
+            id: 'old',
+            level: 'INFO',
+            message: 'old',
+            timestamp: DateTime.utc(2020),
+            loggerName: 't',
+            zone: 'z',
+          ),
+        ]);
+
+        final deleted = await repository.trimLogs(
+          maxCount: 0,
+          maxAge: Duration.zero,
+        );
+        expect(deleted, equals(0));
+        expect((await repository.getUnsentLogs()).length, equals(1));
+      },
+    );
+
+    test(
+      'migrates v1 database to v2, backfills timestamp_ms, and trims',
+      () async {
+        await repository.close();
+        const dbPath = './remote_logs.db';
+        await deleteDatabase(dbPath);
+
+        final fixedNow = DateTime.utc(2026, 6, 15);
+        final oldLog = ServerLog(
+          id: 'v1-old',
           level: 'INFO',
-          message: 'old',
-          timestamp: DateTime.utc(2020),
+          message: 'from v1 old',
+          timestamp: fixedNow.subtract(const Duration(days: 60)),
           loggerName: 't',
           zone: 'z',
-        ),
-      ]);
+        );
+        final freshLog = ServerLog(
+          id: 'v1-fresh',
+          level: 'INFO',
+          message: 'from v1 fresh',
+          timestamp: fixedNow.subtract(const Duration(days: 2)),
+          loggerName: 't',
+          zone: 'z',
+        );
 
-      final deleted = await repository.trimLogs(
-        maxCount: 0,
-        maxAge: Duration.zero,
-      );
-      expect(deleted, equals(0));
-      expect((await repository.getUnsentLogs()).length, equals(1));
-    });
-
-    test('migrates v1 database to v2, backfills timestamp_ms, and trims',
-        () async {
-      await repository.close();
-      const dbPath = './remote_logs.db';
-      await deleteDatabase(dbPath);
-
-      final fixedNow = DateTime.utc(2026, 6, 15);
-      final oldLog = ServerLog(
-        id: 'v1-old',
-        level: 'INFO',
-        message: 'from v1 old',
-        timestamp: fixedNow.subtract(const Duration(days: 60)),
-        loggerName: 't',
-        zone: 'z',
-      );
-      final freshLog = ServerLog(
-        id: 'v1-fresh',
-        level: 'INFO',
-        message: 'from v1 fresh',
-        timestamp: fixedNow.subtract(const Duration(days: 2)),
-        loggerName: 't',
-        zone: 'z',
-      );
-
-      // Seed a v1 database (id + payload only).
-      final v1Db = await openDatabase(
-        dbPath,
-        version: 1,
-        onCreate: (db, version) async {
-          await db.execute('''
+        // Seed a v1 database (id + payload only).
+        final v1Db = await openDatabase(
+          dbPath,
+          version: 1,
+          onCreate: (db, version) async {
+            await db.execute('''
             CREATE TABLE logs (
               id TEXT PRIMARY KEY,
               payload TEXT
             )
           ''');
-        },
-      );
-      await v1Db.insert('logs', {
-        'id': oldLog.id,
-        'payload': jsonEncode(oldLog.toMap()),
-      });
-      await v1Db.insert('logs', {
-        'id': freshLog.id,
-        'payload': jsonEncode(freshLog.toMap()),
-      });
-      await v1Db.close();
+          },
+        );
+        await v1Db.insert('logs', {
+          'id': oldLog.id,
+          'payload': jsonEncode(oldLog.toMap()),
+        });
+        await v1Db.insert('logs', {
+          'id': freshLog.id,
+          'payload': jsonEncode(freshLog.toMap()),
+        });
+        await v1Db.close();
 
-      // Re-open via SqfliteLocalLogRepository (triggers v1 -> v2 upgrade).
-      repository = SqfliteLocalLogRepository(now: () => fixedNow);
-      await repository.init();
+        // Re-open via SqfliteLocalLogRepository (triggers v1 -> v2 upgrade).
+        repository = SqfliteLocalLogRepository(now: () => fixedNow);
+        await repository.init();
 
-      final deleted = await repository.trimLogs(
-        maxAge: const Duration(days: 30),
-      );
-      expect(deleted, equals(1));
+        final deleted = await repository.trimLogs(
+          maxAge: const Duration(days: 30),
+        );
+        expect(deleted, equals(1));
 
-      final remaining = await repository.getUnsentLogs();
-      expect(remaining.map((e) => e.id).toList(), equals(['v1-fresh']));
-    });
+        final remaining = await repository.getUnsentLogs();
+        expect(remaining.map((e) => e.id).toList(), equals(['v1-fresh']));
+      },
+    );
   });
 }

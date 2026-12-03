@@ -1,3 +1,9 @@
+## 0.2.0
+
+- Upgrade `SqfliteLocalLogRepository` to schema v2 with indexed `timestamp_ms`, automatic v1-to-v2 migration, SQLite WAL mode, `trimLogs` retention support with `VACUUM`, `close()`, and an optional `now` clock parameter.
+- Register an `AppLifecycleListener` in `FlutterRemoteLogging.initRemote` to flush buffered local log writes on app pause, hide, or detach, and dispose it cleanly on `stop()`.
+- Update `remote_logging` dependency to `>=0.2.0 <1.0.0`.
+
 ## 0.1.0
 
 - Bump to beta (`0.1.0`).

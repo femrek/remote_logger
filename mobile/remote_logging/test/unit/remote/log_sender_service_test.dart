@@ -406,27 +406,29 @@ void main() {
         expect(callOrder, equals(['trimLogs', 'getUnsentLogs']));
       });
 
-      test('trimLogs() error does not prevent getUnsentLogs() on start()',
-          () async {
-        final mockRepo = MockILocalLogRepository();
-        when(
-          () => mockRepo.trimLogs(
-            maxCount: any(named: 'maxCount'),
-            maxAge: any(named: 'maxAge'),
-          ),
-        ).thenThrow(Exception('disk error'));
-        when(
-          () => mockRepo.getUnsentLogs(),
-        ).thenAnswer((_) async => <ServerLog>[]);
+      test(
+        'trimLogs() error does not prevent getUnsentLogs() on start()',
+        () async {
+          final mockRepo = MockILocalLogRepository();
+          when(
+            () => mockRepo.trimLogs(
+              maxCount: any(named: 'maxCount'),
+              maxAge: any(named: 'maxAge'),
+            ),
+          ).thenThrow(Exception('disk error'));
+          when(
+            () => mockRepo.getUnsentLogs(),
+          ).thenAnswer((_) async => <ServerLog>[]);
 
-        final service = _makeService(localRepository: mockRepo);
-        await service.start(
-          invoker: mockInvoker,
-          authService: stubAuthService,
-        );
+          final service = _makeService(localRepository: mockRepo);
+          await service.start(
+            invoker: mockInvoker,
+            authService: stubAuthService,
+          );
 
-        verify(() => mockRepo.getUnsentLogs()).called(1);
-      });
+          verify(() => mockRepo.getUnsentLogs()).called(1);
+        },
+      );
 
       test('getUnsentLogs() is called on start() and those logs are sent '
           'immediately', () async {
@@ -555,49 +557,51 @@ void main() {
         verify(() => mockRepo.saveLogs(any())).called(1);
       });
 
-      test('evicting oldest failed batch also removes it from local repo',
-          () async {
-        const tightConfig = RemoteLoggingConfig(
-          gatewayUrl: 'http://test.com',
-          channelId: 'ch',
-          maxPendingLogCount: 1,
-        );
-        final mockRepo = MockILocalLogRepository();
-        when(() => mockRepo.saveLogs(any())).thenAnswer((_) async {});
-        when(
-          () => mockRepo.trimLogs(
-            maxCount: any(named: 'maxCount'),
-            maxAge: any(named: 'maxAge'),
-          ),
-        ).thenAnswer((_) async => 0);
-        when(
-          () => mockRepo.getUnsentLogs(),
-        ).thenAnswer((_) async => <ServerLog>[]);
-        when(() => mockRepo.removeLogs(any())).thenAnswer((_) async {});
-        when(
-          () => mockInvoker.send<IgnoredSchema>(any()),
-        ).thenAnswer((_) async => _networkErrorResult());
+      test(
+        'evicting oldest failed batch also removes it from local repo',
+        () async {
+          const tightConfig = RemoteLoggingConfig(
+            gatewayUrl: 'http://test.com',
+            channelId: 'ch',
+            maxPendingLogCount: 1,
+          );
+          final mockRepo = MockILocalLogRepository();
+          when(() => mockRepo.saveLogs(any())).thenAnswer((_) async {});
+          when(
+            () => mockRepo.trimLogs(
+              maxCount: any(named: 'maxCount'),
+              maxAge: any(named: 'maxAge'),
+            ),
+          ).thenAnswer((_) async => 0);
+          when(
+            () => mockRepo.getUnsentLogs(),
+          ).thenAnswer((_) async => <ServerLog>[]);
+          when(() => mockRepo.removeLogs(any())).thenAnswer((_) async {});
+          when(
+            () => mockInvoker.send<IgnoredSchema>(any()),
+          ).thenAnswer((_) async => _networkErrorResult());
 
-        final service = _makeService(
-          config: tightConfig,
-          localRepository: mockRepo,
-        );
-        await service.start(
-          invoker: mockInvoker,
-          authService: stubAuthService,
-        );
+          final service = _makeService(
+            config: tightConfig,
+            localRepository: mockRepo,
+          );
+          await service.start(
+            invoker: mockInvoker,
+            authService: stubAuthService,
+          );
 
-        service.enqueue(_makeRecord(message: 'log 1'));
-        await service.flush();
+          service.enqueue(_makeRecord(message: 'log 1'));
+          await service.flush();
 
-        service.enqueue(_makeRecord(message: 'log 2'));
-        await service.flush();
+          service.enqueue(_makeRecord(message: 'log 2'));
+          await service.flush();
 
-        await Future<void>.delayed(Duration.zero);
+          await Future<void>.delayed(Duration.zero);
 
-        verify(() => mockRepo.removeLogs(any())).called(1);
-        await service.stop(flush: false);
-      });
+          verify(() => mockRepo.removeLogs(any())).called(1);
+          await service.stop(flush: false);
+        },
+      );
 
       test('chunks large queues according to maxBatchSize', () async {
         const chunkConfig = RemoteLoggingConfig(

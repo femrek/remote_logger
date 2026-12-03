@@ -1,3 +1,11 @@
+## 0.2.0
+
+- Add `LocalLogRetentionConfig` (`maxLogCount`, `maxLogAge`, `writeFlushInterval`) to `RemoteLoggingConfig` for local storage retention limits and debounced write batching.
+- Add `maxPendingLogCount` and `maxBatchSize` configuration options to `RemoteLoggingConfig` for capping retry buffers and chunking large HTTP log batches.
+- Add `trimLogs({int? maxCount, Duration? maxAge})` to `LocalLogRepository` (and implement it in `NoSaveLocalLogRepository`) and enforce retention trimming at startup.
+- Add `flushLocalStorage()` to `RemoteLogging` and `LogSenderService`, plus an optional `onStop` hook on `RemoteLoggingInit.initRemote` and `RemoteLogging`.
+- Prevent duplicate log entries when loading unsent logs from local storage during startup, and remove sent logs from pending local writes before flushing.
+
 ## 0.1.0
 
 - Bump to beta (`0.1.0`).
