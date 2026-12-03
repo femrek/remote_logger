@@ -38,6 +38,8 @@ final class LogSenderService {
   static const Duration _syncInterval = Duration(seconds: 10);
 
   final List<ServerLog> _queue = [];
+  final List<ServerLog> _pendingLocalWrites = [];
+  Timer? _localFlushTimer;
 
   // Completer-based mutex: prevents concurrent queue mutations.
   // Safe on Dart's single-threaded event loop — no two awaits interleave.
@@ -58,16 +60,38 @@ final class LogSenderService {
       sessionId: _deviceDataGenerator?.sessionId,
     );
 
-    unawaited(
-      _localRepository?.saveLogs([serverLog]).catchError((
-        Object e,
-        StackTrace s,
-      ) {
-        internalLog.warning('Failed to save log locally', e, s);
-      }),
-    );
+    if (_localRepository != null) {
+      _pendingLocalWrites.add(serverLog);
+      final flushInterval = _config.localLogRetention.writeFlushInterval;
+      if (logRecord.level >= Level.SEVERE || flushInterval <= Duration.zero) {
+        unawaited(flushLocalStorage());
+      } else {
+        _localFlushTimer ??= Timer(flushInterval, () {
+          unawaited(flushLocalStorage());
+        });
+      }
+    }
 
     unawaited(_withCopyLock(() => _queue.add(serverLog)));
+  }
+
+  /// Flushes any buffered local log writes to the [LocalLogRepository] in a
+  /// single batch transaction.
+  Future<void> flushLocalStorage() async {
+    _localFlushTimer?.cancel();
+    _localFlushTimer = null;
+
+    final localRepository = _localRepository;
+    if (localRepository == null || _pendingLocalWrites.isEmpty) return;
+
+    final toSave = List<ServerLog>.of(_pendingLocalWrites);
+    _pendingLocalWrites.clear();
+
+    try {
+      await localRepository.saveLogs(toSave);
+    } on Object catch (e, s) {
+      internalLog.warning('Failed to save logs locally', e, s);
+    }
   }
 
   /// Starts the periodic log-sending loop.
@@ -95,6 +119,21 @@ final class LogSenderService {
 
     final localRepository = _localRepository;
     if (localRepository != null) {
+      final retention = _config.localLogRetention;
+      try {
+        final trimmed = await localRepository.trimLogs(
+          maxCount: retention.maxLogCount,
+          maxAge: retention.maxLogAge,
+        );
+        if (trimmed > 0) {
+          internalLog.info(
+            'Trimmed $trimmed expired or excess logs from local repository',
+          );
+        }
+      } on Object catch (e, s) {
+        internalLog.warning('Failed to trim local log repository', e, s);
+      }
+
       try {
         final unsent = await localRepository.getUnsentLogs();
         if (unsent.isNotEmpty) {
@@ -142,6 +181,7 @@ final class LogSenderService {
   /// sent before the service stops.
   Future<void> stop({bool flush = true}) async {
     if (flush) await this.flush();
+    await flushLocalStorage();
     await _subscription?.cancel();
     _subscription = null;
   }
@@ -177,6 +217,8 @@ final class LogSenderService {
   Future<void> _sendAll() async {
     if (_queue.isEmpty) return;
 
+    await flushLocalStorage();
+
     final String? token;
     try {
       token = await _authService.getValidAccessToken();
@@ -193,37 +235,56 @@ final class LogSenderService {
     final toSend = await _drainQueue();
     if (toSend.isEmpty) return;
 
-    final request = RequestLogBatch(
-      logs: toSend,
-      path: _config.path,
-      token: token,
-    );
-    final response = await _invoker.send(request);
-    switch (response) {
-      case SuccessResponseResult():
-        internalLog.finer(
-          () => 'Received response for log batch request: ${request.hashCode}',
-        );
-        _removeLocalLogs(toSend);
-      case NetworkErrorResult():
-        _addFailedBatch(request);
-        internalLog.warning(
-          'Network error while sending log batch request: ${request.hashCode}',
-          response.error,
-          response.error.stackTrace,
-        );
-        _onError?.call(response.error, response.error.stackTrace);
-      case SpecifiedResponseResult(:final data, :final type):
-        _addFailedBatch(request);
-        final err = Exception(
-          'Unexpected response type for log batch request: $type, data: $data',
-        );
-        internalLog.severe(
-          'Unexpected response type for log batch request: ${request.hashCode}',
-          err,
-          StackTrace.current,
-        );
-        _onError?.call(err, StackTrace.current);
+    final maxBatch = _config.maxBatchSize;
+    final chunks = <List<ServerLog>>[];
+    if (maxBatch <= 0 || toSend.length <= maxBatch) {
+      chunks.add(toSend);
+    } else {
+      for (var i = 0; i < toSend.length; i += maxBatch) {
+        final end = (i + maxBatch < toSend.length)
+            ? i + maxBatch
+            : toSend.length;
+        chunks.add(toSend.sublist(i, end));
+      }
+    }
+
+    for (final chunk in chunks) {
+      final request = RequestLogBatch(
+        logs: chunk,
+        path: _config.path,
+        token: token,
+      );
+      final response = await _invoker.send(request);
+      switch (response) {
+        case SuccessResponseResult():
+          internalLog.finer(
+            () =>
+                'Received response for log batch request: ${request.hashCode}',
+          );
+          _removeLocalLogs(chunk);
+        case NetworkErrorResult():
+          _addFailedBatch(request);
+          internalLog.warning(
+            'Network error while sending log batch request: '
+            '${request.hashCode}',
+            response.error,
+            response.error.stackTrace,
+          );
+          _onError?.call(response.error, response.error.stackTrace);
+        case SpecifiedResponseResult(:final data, :final type):
+          _addFailedBatch(request);
+          final err = Exception(
+            'Unexpected response type for log batch request: '
+            '$type, data: $data',
+          );
+          internalLog.severe(
+            'Unexpected response type for log batch request: '
+            '${request.hashCode}',
+            err,
+            StackTrace.current,
+          );
+          _onError?.call(err, StackTrace.current);
+      }
     }
   }
 
@@ -316,6 +377,7 @@ final class LogSenderService {
         pendingCount + batch.logs.length > max) {
       final evicted = _failedBatches.removeAt(0);
       pendingCount -= evicted.logs.length;
+      _removeLocalLogs(evicted.logs);
       internalLog.warning(
         'Evicted oldest failed batch (${evicted.logs.length} logs) '
         'because maxPendingLogCount ($max) would be exceeded.',

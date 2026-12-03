@@ -20,4 +20,9 @@ final class NoSaveLocalLogRepository implements LocalLogRepository {
   Future<void> saveLogs(List<ServerLog> logs) {
     return Future.value();
   }
+
+  @override
+  Future<int> trimLogs({int? maxCount, Duration? maxAge}) {
+    return Future.value(0);
+  }
 }

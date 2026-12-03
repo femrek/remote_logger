@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_remote_logging/src/strategies/sqflite_local_log_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -167,5 +169,242 @@ void main() {
     final unsentLogs = await repository.getUnsentLogs();
     expect(unsentLogs.length, 1);
     expect(unsentLogs.first.id, '2');
+  });
+
+  test('getUnsentLogs returns logs in chronological order', () async {
+    final t1 = DateTime.utc(2026);
+    final t2 = DateTime.utc(2026, 1, 2);
+    final t3 = DateTime.utc(2026, 1, 3);
+
+    await repository.saveLogs([
+      ServerLog(
+        id: '3',
+        level: 'INFO',
+        message: 'third',
+        timestamp: t3,
+        loggerName: 't',
+        zone: 'z',
+      ),
+      ServerLog(
+        id: '1',
+        level: 'INFO',
+        message: 'first',
+        timestamp: t1,
+        loggerName: 't',
+        zone: 'z',
+      ),
+      ServerLog(
+        id: '2',
+        level: 'INFO',
+        message: 'second',
+        timestamp: t2,
+        loggerName: 't',
+        zone: 'z',
+      ),
+    ]);
+
+    final unsent = await repository.getUnsentLogs();
+    expect(unsent.map((e) => e.id).toList(), equals(['1', '2', '3']));
+  });
+
+  group('trimLogs', () {
+    test('deletes logs older than maxAge (30 days)', () async {
+      final fixedNow = DateTime.utc(2026, 6, 15, 12);
+      await repository.close();
+      await deleteDatabase('./remote_logs.db');
+
+      repository = SqfliteLocalLogRepository(now: () => fixedNow);
+      await repository.init();
+
+      await repository.saveLogs([
+        ServerLog(
+          id: 'old-45d',
+          level: 'INFO',
+          message: 'old',
+          timestamp: fixedNow.subtract(const Duration(days: 45)),
+          loggerName: 't',
+          zone: 'z',
+        ),
+        ServerLog(
+          id: 'old-31d',
+          level: 'INFO',
+          message: 'just expired',
+          timestamp: fixedNow.subtract(const Duration(days: 31)),
+          loggerName: 't',
+          zone: 'z',
+        ),
+        ServerLog(
+          id: 'recent-10d',
+          level: 'INFO',
+          message: 'recent',
+          timestamp: fixedNow.subtract(const Duration(days: 10)),
+          loggerName: 't',
+          zone: 'z',
+        ),
+        ServerLog(
+          id: 'recent-1h',
+          level: 'INFO',
+          message: 'fresh',
+          timestamp: fixedNow.subtract(const Duration(hours: 1)),
+          loggerName: 't',
+          zone: 'z',
+        ),
+      ]);
+
+      final deleted = await repository.trimLogs(
+        maxAge: const Duration(days: 30),
+      );
+      expect(deleted, equals(2));
+
+      final remaining = await repository.getUnsentLogs();
+      expect(
+        remaining.map((e) => e.id).toList(),
+        equals(['recent-10d', 'recent-1h']),
+      );
+    });
+
+    test('deletes oldest logs when count exceeds maxCount', () async {
+      final base = DateTime.utc(2026, 6);
+      await repository.saveLogs([
+        for (var i = 1; i <= 5; i++)
+          ServerLog(
+            id: 'log-$i',
+            level: 'INFO',
+            message: 'm$i',
+            timestamp: base.add(Duration(minutes: i)),
+            loggerName: 't',
+            zone: 'z',
+          ),
+      ]);
+
+      final deleted = await repository.trimLogs(maxCount: 2);
+      expect(deleted, equals(3));
+
+      final remaining = await repository.getUnsentLogs();
+      expect(remaining.map((e) => e.id).toList(), equals(['log-4', 'log-5']));
+    });
+
+    test('applies both maxAge and maxCount together', () async {
+      final fixedNow = DateTime.utc(2026, 6, 15);
+      await repository.close();
+      await deleteDatabase('./remote_logs.db');
+
+      repository = SqfliteLocalLogRepository(now: () => fixedNow);
+      await repository.init();
+
+      await repository.saveLogs([
+        ServerLog(
+          id: 'expired',
+          level: 'INFO',
+          message: 'expired',
+          timestamp: fixedNow.subtract(const Duration(days: 40)),
+          loggerName: 't',
+          zone: 'z',
+        ),
+        for (var i = 1; i <= 4; i++)
+          ServerLog(
+            id: 'recent-$i',
+            level: 'INFO',
+            message: 'm$i',
+            timestamp: fixedNow.subtract(Duration(days: 5 - i)),
+            loggerName: 't',
+            zone: 'z',
+          ),
+      ]);
+
+      // 1 expired + 2 excess recent logs = 3 deleted; 2 newest kept.
+      final deleted = await repository.trimLogs(
+        maxCount: 2,
+        maxAge: const Duration(days: 30),
+      );
+      expect(deleted, equals(3));
+
+      final remaining = await repository.getUnsentLogs();
+      expect(
+        remaining.map((e) => e.id).toList(),
+        equals(['recent-3', 'recent-4']),
+      );
+    });
+
+    test('does nothing when maxCount is 0 and maxAge is Duration.zero',
+        () async {
+      await repository.saveLogs([
+        ServerLog(
+          id: 'old',
+          level: 'INFO',
+          message: 'old',
+          timestamp: DateTime.utc(2020),
+          loggerName: 't',
+          zone: 'z',
+        ),
+      ]);
+
+      final deleted = await repository.trimLogs(
+        maxCount: 0,
+        maxAge: Duration.zero,
+      );
+      expect(deleted, equals(0));
+      expect((await repository.getUnsentLogs()).length, equals(1));
+    });
+
+    test('migrates v1 database to v2, backfills timestamp_ms, and trims',
+        () async {
+      await repository.close();
+      const dbPath = './remote_logs.db';
+      await deleteDatabase(dbPath);
+
+      final fixedNow = DateTime.utc(2026, 6, 15);
+      final oldLog = ServerLog(
+        id: 'v1-old',
+        level: 'INFO',
+        message: 'from v1 old',
+        timestamp: fixedNow.subtract(const Duration(days: 60)),
+        loggerName: 't',
+        zone: 'z',
+      );
+      final freshLog = ServerLog(
+        id: 'v1-fresh',
+        level: 'INFO',
+        message: 'from v1 fresh',
+        timestamp: fixedNow.subtract(const Duration(days: 2)),
+        loggerName: 't',
+        zone: 'z',
+      );
+
+      // Seed a v1 database (id + payload only).
+      final v1Db = await openDatabase(
+        dbPath,
+        version: 1,
+        onCreate: (db, version) async {
+          await db.execute('''
+            CREATE TABLE logs (
+              id TEXT PRIMARY KEY,
+              payload TEXT
+            )
+          ''');
+        },
+      );
+      await v1Db.insert('logs', {
+        'id': oldLog.id,
+        'payload': jsonEncode(oldLog.toMap()),
+      });
+      await v1Db.insert('logs', {
+        'id': freshLog.id,
+        'payload': jsonEncode(freshLog.toMap()),
+      });
+      await v1Db.close();
+
+      // Re-open via SqfliteLocalLogRepository (triggers v1 -> v2 upgrade).
+      repository = SqfliteLocalLogRepository(now: () => fixedNow);
+      await repository.init();
+
+      final deleted = await repository.trimLogs(
+        maxAge: const Duration(days: 30),
+      );
+      expect(deleted, equals(1));
+
+      final remaining = await repository.getUnsentLogs();
+      expect(remaining.map((e) => e.id).toList(), equals(['v1-fresh']));
+    });
   });
 }

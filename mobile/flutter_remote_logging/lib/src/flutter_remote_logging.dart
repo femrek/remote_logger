@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/widgets.dart';
 import 'package:flutter_remote_logging/src/attestation/platform_attestation_provider.dart';
 import 'package:flutter_remote_logging/src/strategies/flutter_device_data_generator.dart';
 import 'package:flutter_remote_logging/src/strategies/sqflite_local_log_repository.dart';
@@ -14,6 +17,10 @@ abstract final class FlutterRemoteLogging {
   /// This method automatically instantiates a [FlutterDeviceDataGenerator]
   /// and passes it to the underlying [RemoteLogging] implementation, saving
   /// developers from having to implement their own device data generators.
+  ///
+  /// Also registers an [AppLifecycleListener] (when a [WidgetsBinding] is
+  /// active) to flush buffered local log writes to storage when the app
+  /// backgrounds or detaches.
   ///
   /// Provide an [attestationProvider] (defaults to
   /// [PlatformAttestationProvider])
@@ -44,7 +51,8 @@ abstract final class FlutterRemoteLogging {
       }
     }
 
-    return RemoteLoggingInit.initRemote(
+    AppLifecycleListener? lifecycleListener;
+    final instance = await RemoteLoggingInit.initRemote(
       config: remoteLoggingConfig,
       deviceDataGenerator: deviceDataGenerator ?? FlutterDeviceDataGenerator(),
       attestationProvider:
@@ -53,7 +61,27 @@ abstract final class FlutterRemoteLogging {
       localLogRepository: repo ?? const NoSaveLocalLogRepository(),
       onLog: onLog,
       onError: onError,
+      onStop: () {
+        lifecycleListener?.dispose();
+        lifecycleListener = null;
+      },
     );
+
+    try {
+      lifecycleListener = AppLifecycleListener(
+        onPause: () => unawaited(instance.flushLocalStorage()),
+        onHide: () => unawaited(instance.flushLocalStorage()),
+        onDetach: () => unawaited(instance.flushLocalStorage()),
+      );
+    } on Object catch (e, s) {
+      internalLog.fine(
+        'WidgetsBinding not initialized; skipping AppLifecycleListener',
+        e,
+        s,
+      );
+    }
+
+    return instance;
   }
 
   /// Initializes the local-only logging system for Flutter apps.

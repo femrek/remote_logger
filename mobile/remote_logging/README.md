@@ -115,7 +115,9 @@ void main() {
 | `logPrintLevel` | `Level` | `Level.FINEST` | Minimum severity level printed to the local console. |
 | `enableRemoteLogging` | `bool` | `true` | When `false`, remote HTTP transmission is skipped. |
 | `truncation` | `LogTruncationConfig` | `LogTruncationConfig()` | Maximum length limits for message text, error strings, and stack traces. |
+| `localLogRetention` | `LocalLogRetentionConfig` | `LocalLogRetentionConfig()` | Startup DB trim limits (`maxLogCount: 5000`, `maxLogAge: 30 days`) and write-batching window (`writeFlushInterval: 1s`). |
 | `maxPendingLogCount` | `int` | `500` | Maximum failed-retry logs retained in memory before FIFO eviction. |
+| `maxBatchSize` | `int` | `50` | Maximum logs sent in a single HTTP batch request (`0` for unlimited). |
 
 ---
 
@@ -160,19 +162,25 @@ Implement `LocalLogRepository` to persist unsent logs to disk, database, or key-
 ```dart
 class MyDiskLogRepository implements LocalLogRepository {
   @override
-  Future<void> save(List<ServerLog> logs) async {
+  Future<void> saveLogs(List<ServerLog> logs) async {
     // Write unsent logs to disk
   }
 
   @override
-  Future<List<ServerLog>> getPendingLogs() async {
+  Future<List<ServerLog>> getUnsentLogs() async {
     // Read pending logs from disk
     return [];
   }
 
   @override
-  Future<void> delete(List<ServerLog> logs) async {
+  Future<void> removeLogs(List<String> logIds) async {
     // Remove successfully sent logs
+  }
+
+  @override
+  Future<int> trimLogs({int? maxCount, Duration? maxAge}) async {
+    // Prune logs older than maxAge and oldest logs exceeding maxCount
+    return 0;
   }
 }
 ```

@@ -1,5 +1,6 @@
 import 'package:logging/logging.dart';
 import 'package:remote_logging/src/config/base_logging_config.dart';
+import 'package:remote_logging/src/config/local_log_retention_config.dart';
 import 'package:remote_logging/src/config/log_truncation_config.dart';
 
 /// Configuration class for remote logging functionality.
@@ -40,7 +41,9 @@ class RemoteLoggingConfig extends BaseLoggingConfig {
     this.enableRemoteLogging = true,
     this.logSendLevel = Level.INFO,
     this.truncation = const LogTruncationConfig(),
+    this.localLogRetention = const LocalLogRetentionConfig(),
     this.maxPendingLogCount = 500,
+    this.maxBatchSize = 50,
     super.logPrintLevel = Level.FINEST,
     super.remoteLoggingLibraryLogPrintLevel = Level.CONFIG,
     super.logPrinter,
@@ -80,6 +83,12 @@ class RemoteLoggingConfig extends BaseLoggingConfig {
   /// safe defaults (8 KB message, 2 KB error, 100 stacktrace lines).
   final LogTruncationConfig truncation;
 
+  /// Retention and write-batching settings for `LocalLogRepository`.
+  ///
+  /// Defaults to [LocalLogRetentionConfig] (max 5000 logs, 30-day max age,
+  /// 1-second write batching window).
+  final LocalLogRetentionConfig localLogRetention;
+
   /// Maximum total number of `ServerLog` entries that may be held across all
   /// pending failed-retry batches.
   ///
@@ -88,6 +97,15 @@ class RemoteLoggingConfig extends BaseLoggingConfig {
   ///
   /// Default: `500`.
   final int maxPendingLogCount;
+
+  /// Maximum number of `ServerLog` entries sent in a single HTTP batch request.
+  ///
+  /// Larger queues (e.g. unsent logs loaded from local storage at startup) are
+  /// sliced into chunks of this size. Set to `0` to send all queued logs in a
+  /// single request.
+  ///
+  /// Default: `50`.
+  final int maxBatchSize;
 
   /// Returns the gateway URL without a trailing slash.
   String get gatewayUrlTrimmed {
@@ -110,7 +128,9 @@ class RemoteLoggingConfig extends BaseLoggingConfig {
     bool? enableRemoteLogging,
     Level? logSendLevel,
     LogTruncationConfig? truncation,
+    LocalLogRetentionConfig? localLogRetention,
     int? maxPendingLogCount,
+    int? maxBatchSize,
     Level? logPrintLevel,
     Level? localLogPrintLevel,
   }) {
@@ -121,7 +141,9 @@ class RemoteLoggingConfig extends BaseLoggingConfig {
       enableRemoteLogging: enableRemoteLogging ?? this.enableRemoteLogging,
       logSendLevel: logSendLevel ?? this.logSendLevel,
       truncation: truncation ?? this.truncation,
+      localLogRetention: localLogRetention ?? this.localLogRetention,
       maxPendingLogCount: maxPendingLogCount ?? this.maxPendingLogCount,
+      maxBatchSize: maxBatchSize ?? this.maxBatchSize,
       logPrintLevel: logPrintLevel ?? this.logPrintLevel,
       remoteLoggingLibraryLogPrintLevel:
           localLogPrintLevel ?? remoteLoggingLibraryLogPrintLevel,
@@ -137,7 +159,9 @@ class RemoteLoggingConfig extends BaseLoggingConfig {
         'enableRemoteLogging: $enableRemoteLogging, '
         'logSendLevel: $logSendLevel, '
         'truncation: $truncation, '
+        'localLogRetention: $localLogRetention, '
         'maxPendingLogCount: $maxPendingLogCount, '
+        'maxBatchSize: $maxBatchSize, '
         'logPrintLevel: $logPrintLevel, '
         'localLogPrintLevel: $remoteLoggingLibraryLogPrintLevel'
         ')';

@@ -100,6 +100,43 @@ void main() {
           expect(config.truncation.maxStacktraceLineChars, equals(512));
         },
       );
+
+      test('localLogRetention and maxBatchSize apply expected defaults', () {
+        const config = RemoteLoggingConfig(
+          gatewayUrl: 'gateway',
+          channelId: 'channel',
+        );
+
+        expect(config.localLogRetention.maxLogCount, equals(5000));
+        expect(
+          config.localLogRetention.maxLogAge,
+          equals(const Duration(days: 30)),
+        );
+        expect(
+          config.localLogRetention.writeFlushInterval,
+          equals(const Duration(seconds: 1)),
+        );
+        expect(config.maxBatchSize, equals(50));
+      });
+
+      test('copyWith updates localLogRetention and maxBatchSize', () {
+        const config = RemoteLoggingConfig(
+          gatewayUrl: 'gateway',
+          channelId: 'channel',
+        );
+        const customRetention = LocalLogRetentionConfig(
+          maxLogCount: 1000,
+          maxLogAge: Duration(days: 7),
+        );
+
+        final updated = config.copyWith(
+          localLogRetention: customRetention,
+          maxBatchSize: 25,
+        );
+
+        expect(updated.localLogRetention, equals(customRetention));
+        expect(updated.maxBatchSize, equals(25));
+      });
     });
   });
 }

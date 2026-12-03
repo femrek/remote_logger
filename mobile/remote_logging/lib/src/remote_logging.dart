@@ -34,6 +34,7 @@ abstract final class RemoteLoggingInit {
     GetAttestationTokenCallback? getAttestationTokenCallback,
     OnLog? onLog,
     OnError? onError,
+    void Function()? onStop,
   }) async {
     if (_isInitialized) {
       throw StateError('RemoteLogging is already initialized');
@@ -49,6 +50,7 @@ abstract final class RemoteLoggingInit {
         getAttestationTokenCallback: getAttestationTokenCallback,
         onLog: onLog,
         onError: onError,
+        onStop: onStop,
       );
     } catch (_) {
       _isInitialized = false;
@@ -107,11 +109,13 @@ final class RemoteLogging {
     OnLog? onLog,
     GetAttestationTokenCallback? getAttestationTokenCallback,
     OnError? onError,
+    void Function()? onStop,
   }) : _logSenderService = logSenderService,
        _deviceDataGenerator = deviceDataGenerator,
        _config = config,
        _getAttestationTokenCallback = getAttestationTokenCallback,
-       _onError = onError {
+       _onError = onError,
+       _onStop = onStop {
     Logger.root.level = getBiggerScopeLevel(
       _config.logSendLevel,
       _config.logPrintLevel,
@@ -126,6 +130,7 @@ final class RemoteLogging {
   final LogSenderService _logSenderService;
   final DeviceDataGenerator _deviceDataGenerator;
   final OnError? _onError;
+  final void Function()? _onStop;
   final GetAttestationTokenCallback? _getAttestationTokenCallback;
 
   /// The hardware attestation provider configured for this instance.
@@ -159,6 +164,7 @@ final class RemoteLogging {
     GetAttestationTokenCallback? getAttestationTokenCallback,
     OnLog? onLog,
     OnError? onError,
+    void Function()? onStop,
   }) async {
     final logSenderService = LogSenderService(
       config: remoteLoggingConfig,
@@ -175,6 +181,7 @@ final class RemoteLogging {
       getAttestationTokenCallback: getAttestationTokenCallback,
       onLog: onLog,
       onError: onError,
+      onStop: onStop,
     );
 
     initInternalLogger(remoteLoggingConfig);
@@ -237,6 +244,7 @@ final class RemoteLogging {
   Future<void> stop({bool flush = true}) async {
     await _recordSubscription?.cancel();
     _recordSubscription = null;
+    _onStop?.call();
     await _logSenderService.stop(flush: flush);
     await disposeInternalLogger();
     RemoteLoggingInit._reset();
@@ -256,6 +264,15 @@ final class RemoteLogging {
   /// down.
   Future<void> flush() async {
     await _logSenderService.flush();
+  }
+
+  /// Flushes any buffered local database writes to `LocalLogRepository`
+  /// immediately without triggering a network send.
+  ///
+  /// Useful when the host application transitions to the background or is
+  /// about to terminate.
+  Future<void> flushLocalStorage() async {
+    await _logSenderService.flushLocalStorage();
   }
 }
 

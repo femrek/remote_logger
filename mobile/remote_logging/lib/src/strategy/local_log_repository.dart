@@ -11,4 +11,12 @@ abstract interface class LocalLogRepository {
 
   /// Remove logs after they have been successfully sent by their IDs.
   Future<void> removeLogs(List<String> logIds);
+
+  /// Removes stored logs that exceed the configured retention limits:
+  /// - logs older than [maxAge] (when non-null and greater than
+  ///   [Duration.zero]), and
+  /// - oldest logs exceeding [maxCount] (when non-null and greater than `0`).
+  ///
+  /// Returns the total number of deleted log entries.
+  Future<int> trimLogs({int? maxCount, Duration? maxAge});
 }
