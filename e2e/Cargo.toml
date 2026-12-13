@@ -3,6 +3,10 @@ name    = "e2e"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = []
+flutter-docker-fallback = []
+
 # Explicit test target — `cargo test --test e2e_test`
 [[test]]
 name = "e2e_test"

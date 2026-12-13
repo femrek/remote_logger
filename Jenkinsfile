@@ -14,26 +14,7 @@ pipeline {
 
     stages {
         stage('CI Pipeline') {
-            agent {
-                docker {
-                    image 'rust:bookworm'
-                    // Run as root inside the container to guarantee permissions to access /var/run/docker.sock
-                    args '-u root -v /var/run/docker.sock:/var/run/docker.sock --network host'
-                }
-            }
-            environment {
-                CARGO_HOME = "${WORKSPACE}/.cargo"
-            }
             stages {
-                stage('Setup') {
-                    steps {
-                        script {
-                            echo 'Installing cmake for rdkafka-sys build...'
-                            sh 'apt-get update && apt-get install -y cmake'
-                        }
-                    }
-                }
-
                 stage('Test logger_gateway') {
                     when {
                         anyOf {
@@ -75,6 +56,27 @@ pipeline {
                         script {
                             echo 'Running auth_worker unit tests...'
                             sh 'cd auth_worker && cargo test'
+                        }
+                    }
+                }
+
+                stage('Test E2E') {
+                    when {
+                        anyOf {
+                            changeset "logger_gateway/**"
+                            changeset "validation_worker/**"
+                            changeset "auth_worker/**"
+                            changeset "docker/**"
+                            changeset "e2e/**"
+                            changeset "mobile/remote_logging/**"
+                            changeset "mobile/flutter_remote_logging/**"
+                            changeset "Jenkinsfile"
+                        }
+                    }
+                    steps {
+                        script {
+                            echo 'Running full-stack E2E tests (backend + flutter_remote_logging)...'
+                            sh 'cargo test --test e2e_test --manifest-path e2e/Cargo.toml -- --nocapture'
                         }
                     }
                 }

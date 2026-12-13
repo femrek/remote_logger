@@ -359,22 +359,28 @@ SKIP_INTEGRATION=1 cargo test --test integration_test
 
 ### Tier 3 — End-to-End Tests *(Full stack, ~3 min)*
 
-Spins up the complete pipeline (Gateway, Workers, Kafka, Fluent Bit, OpenSearch), exchanges tokens, posts unique log
-markers, and queries OpenSearch REST:
+Spins up the complete pipeline (Gateway, Workers, Kafka, Fluent Bit, OpenSearch), exchanges tokens, posts direct HTTP logs, runs the `flutter_remote_logging` plugin E2E suite (pre-start SQLite overlap, multi-batch chunking, double-flush, and cold-start offline replay), and queries OpenSearch REST to verify exact, duplicate-free delivery and device metadata indexing:
 
 ```bash
 cd e2e
-cargo test --test e2e_test
+cargo test --test e2e_test -- --nocapture
 
-# To skip:
+# Optional: enable slim Docker fallback if Flutter is not installed on the host
+cargo test --test e2e_test --features flutter-docker-fallback -- --nocapture
+E2E_FLUTTER_DOCKER=1 cargo test --test e2e_test --features flutter-docker-fallback -- --nocapture
+
+# Skip only the Flutter plugin phase:
+SKIP_FLUTTER_E2E=1 cargo test --test e2e_test
+
+# Skip the entire E2E test:
 SKIP_E2E=1 cargo test --test e2e_test
 ```
 
 ### Mobile SDK Tests
 
 ```bash
-cd mobile/remote_logging && dart test
-cd ../flutter_remote_logging && flutter test
+cd mobile/remote_logging && dart test --exclude-tags e2e
+cd ../flutter_remote_logging && flutter test --exclude-tags e2e
 ```
 
 ---

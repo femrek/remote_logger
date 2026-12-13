@@ -38,7 +38,7 @@ jobs:
 
       - name: Run tests (remote_logging)
         working-directory: mobile/remote_logging
-        run: dart test
+        run: dart test --exclude-tags e2e
 
       - name: Install dependencies (flutter_remote_logging)
         working-directory: mobile/flutter_remote_logging
@@ -54,4 +54,4 @@ jobs:
 
       - name: Run tests (flutter_remote_logging)
         working-directory: mobile/flutter_remote_logging
-        run: flutter test
+        run: flutter test --exclude-tags e2e

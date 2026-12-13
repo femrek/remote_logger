@@ -43,8 +43,8 @@ cargo test --manifest-path logger_gateway/Cargo.toml
 # Run validation_worker integration tests (requires Docker)
 cargo test --manifest-path validation_worker/Cargo.toml --test integration_test
 
-# Run e2e tests (requires Docker)
-cargo test --manifest-path e2e/Cargo.toml --test e2e_test
+# Run e2e tests (requires Docker + Flutter; or pass --features flutter-docker-fallback)
+cargo test --manifest-path e2e/Cargo.toml --test e2e_test -- --nocapture
 ```
 
 ### Mobile SDK Tests
@@ -52,11 +52,11 @@ cargo test --manifest-path e2e/Cargo.toml --test e2e_test
 ```bash
 # Dart package
 cd mobile/remote_logging
-dart test
+dart test --exclude-tags e2e
 
 # Flutter package
 cd ../flutter_remote_logging
-flutter test
+flutter test --exclude-tags e2e
 ```
 
 ### Code Formatting & Linting

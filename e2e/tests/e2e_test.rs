@@ -17,10 +17,16 @@
 //!
 //! # Running
 //! ```bash
-//! # Default (Docker must be running):
-//! cargo test --test e2e_test --manifest-path e2e/Cargo.toml
+//! # Default (Docker + native Flutter CLI):
+//! cargo test --test e2e_test --manifest-path e2e/Cargo.toml -- --nocapture
 //!
-//! # Skip without removing:
+//! # Enable slim Docker fallback when Flutter is not installed on the host:
+//! cargo test --test e2e_test --manifest-path e2e/Cargo.toml --features flutter-docker-fallback -- --nocapture
+//!
+//! # Skip only the Flutter plugin phase:
+//! SKIP_FLUTTER_E2E=1 cargo test --test e2e_test --manifest-path e2e/Cargo.toml
+//!
+//! # Skip the entire E2E test without removing:
 //! SKIP_E2E=1 cargo test --test e2e_test --manifest-path e2e/Cargo.toml
 //! ```
 //!
@@ -29,6 +35,7 @@
 //! `GATEWAY_JWT_SECRET` is required; set it in `.env.test` before running.
 
 use std::{
+    collections::HashMap,
     path::Path,
     process::Command,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -150,6 +157,230 @@ fn epoch_ms() -> u128 {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis()
+}
+
+fn has_native_flutter() -> bool {
+    Command::new("flutter")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn parse_flutter_e2e_report(stdout: &str) -> serde_json::Value {
+    const PREFIX: &str = "E2E_REPORT_JSON=";
+    for line in stdout.lines() {
+        if let Some(idx) = line.find(PREFIX) {
+            let json_str = line[idx + PREFIX.len()..].trim();
+            return serde_json::from_str(json_str).unwrap_or_else(|e| {
+                panic!("Failed to parse E2E_REPORT_JSON payload '{json_str}': {e}")
+            });
+        }
+    }
+    panic!(
+        "Flutter E2E test succeeded but did not emit '{PREFIX}...' in stdout.\nFull stdout:\n{stdout}"
+    );
+}
+
+fn run_flutter_e2e_native(
+    project_root: &Path,
+    gateway_url: &str,
+    channel: &str,
+    marker_prefix: &str,
+) -> serde_json::Value {
+    let flutter_pkg_dir = project_root.join("mobile").join("flutter_remote_logging");
+    eprintln!(
+        "[e2e] Running flutter_remote_logging E2E test natively in {:?} …",
+        flutter_pkg_dir
+    );
+
+    let output = Command::new("flutter")
+        .args([
+            "test",
+            "test/e2e/flutter_remote_logging_e2e_test.dart",
+            "--reporter",
+            "expanded",
+        ])
+        .current_dir(&flutter_pkg_dir)
+        .env("E2E_GATEWAY_URL", gateway_url)
+        .env("E2E_CHANNEL_ID", channel)
+        .env("E2E_MARKER_PREFIX", marker_prefix)
+        .output()
+        .expect("Failed to spawn 'flutter test'");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    eprintln!("[e2e] flutter test stdout:\n{stdout}");
+    if !stderr.is_empty() {
+        eprintln!("[e2e] flutter test stderr:\n{stderr}");
+    }
+
+    assert!(
+        output.status.success(),
+        "Native flutter E2E test failed with status {}",
+        output.status
+    );
+
+    parse_flutter_e2e_report(&stdout)
+}
+
+#[cfg(feature = "flutter-docker-fallback")]
+fn resolve_compose_network(compose_files: &[String]) -> String {
+    let mut ps_cmd = Command::new("docker");
+    ps_cmd.arg("compose");
+    for file in compose_files {
+        ps_cmd.args(["-f", file]);
+    }
+    ps_cmd.args(["ps", "-q", "logger_gateway"]);
+
+    if let Ok(ps_out) = ps_cmd.output() {
+        let cid = String::from_utf8_lossy(&ps_out.stdout).trim().to_string();
+        if !cid.is_empty() {
+            if let Ok(inspect_out) = Command::new("docker")
+                .args([
+                    "inspect",
+                    "-f",
+                    "{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}",
+                    &cid,
+                ])
+                .output()
+            {
+                let net = String::from_utf8_lossy(&inspect_out.stdout)
+                    .trim()
+                    .to_string();
+                if !net.is_empty() {
+                    return net;
+                }
+            }
+        }
+    }
+
+    "docker_logger_network".to_string()
+}
+
+#[cfg(feature = "flutter-docker-fallback")]
+fn run_flutter_e2e_docker(
+    project_root: &Path,
+    compose_files: &[String],
+    channel: &str,
+    marker_prefix: &str,
+) -> serde_json::Value {
+    const IMAGE_TAG: &str = "remote-logger-flutter-e2e:latest";
+    let dockerfile = project_root.join("e2e").join("Dockerfile.flutter");
+    eprintln!(
+        "[e2e] Building slim Flutter E2E Docker image from {:?} …",
+        dockerfile
+    );
+
+    let build_status = Command::new("docker")
+        .args([
+            "build",
+            "-f",
+            dockerfile.to_str().unwrap(),
+            "-t",
+            IMAGE_TAG,
+            project_root.to_str().unwrap(),
+        ])
+        .status()
+        .expect("Failed to invoke 'docker build' for Flutter E2E image");
+    assert!(
+        build_status.success(),
+        "docker build for Flutter E2E image failed with status {build_status}"
+    );
+
+    let network = resolve_compose_network(compose_files);
+    eprintln!(
+        "[e2e] Running Flutter E2E container on network '{network}' against http://logger_gateway:8080 …"
+    );
+
+    let output = Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "--network",
+            &network,
+            "-e",
+            "E2E_GATEWAY_URL=http://logger_gateway:8080",
+            "-e",
+            &format!("E2E_CHANNEL_ID={channel}"),
+            "-e",
+            &format!("E2E_MARKER_PREFIX={marker_prefix}"),
+            IMAGE_TAG,
+        ])
+        .output()
+        .expect("Failed to invoke 'docker run' for Flutter E2E container");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    eprintln!("[e2e] docker flutter test stdout:\n{stdout}");
+    if !stderr.is_empty() {
+        eprintln!("[e2e] docker flutter test stderr:\n{stderr}");
+    }
+
+    assert!(
+        output.status.success(),
+        "Docker Flutter E2E test failed with status {}",
+        output.status
+    );
+
+    parse_flutter_e2e_report(&stdout)
+}
+
+#[allow(unused_variables)]
+fn run_flutter_e2e_client(
+    project_root: &Path,
+    compose_files: &[String],
+    gateway_url: &str,
+    channel: &str,
+    marker_prefix: &str,
+) -> serde_json::Value {
+    let force_docker = std::env::var("E2E_FLUTTER_DOCKER")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
+    #[cfg(feature = "flutter-docker-fallback")]
+    {
+        if force_docker || !has_native_flutter() {
+            return run_flutter_e2e_docker(project_root, compose_files, channel, marker_prefix);
+        }
+        return run_flutter_e2e_native(project_root, gateway_url, channel, marker_prefix);
+    }
+
+    #[cfg(not(feature = "flutter-docker-fallback"))]
+    {
+        assert!(
+            !force_docker,
+            "E2E_FLUTTER_DOCKER is set, but Cargo feature 'flutter-docker-fallback' is not enabled. \
+             Re-run with: cargo test --test e2e_test --manifest-path e2e/Cargo.toml --features flutter-docker-fallback"
+        );
+        assert!(
+            has_native_flutter(),
+            "Flutter CLI was not found in PATH. Install Flutter, enable '--features flutter-docker-fallback', \
+             or set SKIP_FLUTTER_E2E=1 to skip the Flutter plugin E2E check."
+        );
+        run_flutter_e2e_native(project_root, gateway_url, channel, marker_prefix)
+    }
+}
+
+fn query_opensearch_flutter_logs(
+    opensearch_url: &str,
+    opensearch_auth: &str,
+    marker_prefix: &str,
+) -> Option<serde_json::Value> {
+    let url = format!("{opensearch_url}/mobile-logs-*/_search");
+    let query_body = serde_json::json!({
+        "size": 100,
+        "query": {
+            "match_phrase_prefix": {
+                "message": marker_prefix
+            }
+        }
+    });
+    ureq::post(&url)
+        .set("Authorization", opensearch_auth)
+        .send_json(query_body)
+        .ok()
+        .and_then(|resp| resp.into_json::<serde_json::Value>().ok())
 }
 
 // ─── E2E test ─────────────────────────────────────────────────────────────────
@@ -517,7 +748,218 @@ fn e2e_full_pipeline_log_reaches_opensearch() {
     assert_eq!(hit_source["metadata"]["os"], "Android", "metadata.os must match");
     assert_eq!(hit_source["metadata"]["model"], "Pixel 6", "metadata.model must match");
 
-    eprintln!("[e2e] ✓ Found {device_total_hits} device document(s) in mobile-devices-* — E2E test passed!");
+    eprintln!("[e2e] ✓ Found {device_total_hits} device document(s) in mobile-devices-* — direct HTTP E2E checks passed!");
+
+    // ── 11. Run flutter_remote_logging E2E test ───────────────────────────────
+    if std::env::var("SKIP_FLUTTER_E2E")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+    {
+        eprintln!("[e2e] SKIP_FLUTTER_E2E is set — skipping Flutter plugin E2E checks");
+        return;
+    }
+
+    let flutter_marker_prefix = format!("flutter-e2e-{}", epoch_ms());
+    let flutter_report = run_flutter_e2e_client(
+        project_root,
+        &compose_files,
+        &gateway_url,
+        &channel,
+        &flutter_marker_prefix,
+    );
+
+    let flutter_device_id = flutter_report["device_id"]
+        .as_str()
+        .expect("Flutter E2E report missing 'device_id'")
+        .to_string();
+    let expected_logs_json = flutter_report["expected_logs"]
+        .as_array()
+        .expect("Flutter E2E report missing 'expected_logs' array");
+    assert!(
+        !expected_logs_json.is_empty(),
+        "Flutter E2E report 'expected_logs' must not be empty"
+    );
+
+    let mut expected_by_message: HashMap<String, (String, String)> = HashMap::new();
+    for entry in expected_logs_json {
+        let msg = entry["message"]
+            .as_str()
+            .expect("expected_logs item missing 'message'")
+            .to_string();
+        let level = entry["level"]
+            .as_str()
+            .expect("expected_logs item missing 'level'")
+            .to_string();
+        let logger_name = entry["logger_name"]
+            .as_str()
+            .expect("expected_logs item missing 'logger_name'")
+            .to_string();
+        expected_by_message.insert(msg, (level, logger_name));
+    }
+    let expected_count = expected_by_message.len();
+
+    // ── 12. Verify exact delivery and zero duplicates in mobile-logs-* ────────
+    eprintln!(
+        "[e2e] Polling OpenSearch for {expected_count} Flutter plugin logs (prefix: {flutter_marker_prefix}) …"
+    );
+
+    let mut flutter_search_response = serde_json::Value::Null;
+    let mut flutter_total_hits = 0u64;
+    let flutter_search_start = Instant::now();
+
+    while flutter_search_start.elapsed() < Duration::from_secs(30) {
+        if let Some(json) = query_opensearch_flutter_logs(
+            &opensearch_url,
+            &opensearch_auth,
+            &flutter_marker_prefix,
+        ) {
+            flutter_total_hits = json["hits"]["total"]["value"].as_u64().unwrap_or(0);
+            flutter_search_response = json;
+            if flutter_total_hits >= expected_count as u64 {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+
+    // Settle window (> 2x Fluent Bit's 2s Flush interval) to catch any late-arriving duplicates.
+    eprintln!("[e2e] Waiting 6 s settle window to ensure no duplicate logs are flushed …");
+    std::thread::sleep(Duration::from_secs(6));
+
+    if let Some(json) = query_opensearch_flutter_logs(
+        &opensearch_url,
+        &opensearch_auth,
+        &flutter_marker_prefix,
+    ) {
+        flutter_total_hits = json["hits"]["total"]["value"].as_u64().unwrap_or(0);
+        flutter_search_response = json;
+    }
+
+    assert_eq!(
+        flutter_total_hits,
+        expected_count as u64,
+        "Expected exactly {expected_count} Flutter plugin logs in OpenSearch (no missing, no duplicates), \
+         but found {flutter_total_hits}.\nFull search response:\n{flutter_search_response:#}"
+    );
+
+    let hits = flutter_search_response["hits"]["hits"]
+        .as_array()
+        .expect("OpenSearch response missing hits.hits array");
+    let mut seen_counts: HashMap<String, usize> = HashMap::new();
+
+    for hit in hits {
+        let src = &hit["_source"];
+        let msg = src["message"]
+            .as_str()
+            .expect("Indexed Flutter log missing 'message'")
+            .to_string();
+        *seen_counts.entry(msg.clone()).or_insert(0) += 1;
+
+        let (expected_level, expected_logger_name) = expected_by_message
+            .get(&msg)
+            .unwrap_or_else(|| panic!("Unexpected Flutter log message indexed: '{msg}'"));
+
+        assert_eq!(
+            src["level"].as_str(),
+            Some(expected_level.as_str()),
+            "Log level mismatch for message '{msg}'"
+        );
+        assert_eq!(
+            src["loggerName"].as_str(),
+            Some(expected_logger_name.as_str()),
+            "loggerName mismatch for message '{msg}'"
+        );
+        assert_eq!(
+            src["deviceIdJwt"].as_str(),
+            Some(flutter_device_id.as_str()),
+            "deviceIdJwt mismatch for message '{msg}'"
+        );
+        assert!(
+            src["sessionId"]
+                .as_str()
+                .map(|s| !s.is_empty())
+                .unwrap_or(false),
+            "sessionId must be non-empty for message '{msg}'"
+        );
+        assert!(
+            src["sessionIdJwt"]
+                .as_str()
+                .map(|s| !s.is_empty())
+                .unwrap_or(false),
+            "sessionIdJwt must be non-empty for message '{msg}'"
+        );
+    }
+
+    for expected_msg in expected_by_message.keys() {
+        let count = seen_counts.get(expected_msg).copied().unwrap_or(0);
+        assert_eq!(
+            count, 1,
+            "Expected message '{expected_msg}' to appear exactly once in OpenSearch, but found {count} times"
+        );
+    }
+
+    eprintln!(
+        "[e2e] ✓ All {expected_count} Flutter plugin logs delivered to mobile-logs-* with zero duplicates!"
+    );
+
+    // ── 13. Verify Flutter plugin device metadata in mobile-devices-* ─────────
+    let flutter_device_search_url = format!(
+        "{opensearch_url}/mobile-devices-*/_search?q=device_id:{}",
+        flutter_device_id
+    );
+    eprintln!(
+        "[e2e] Querying OpenSearch for Flutter device metadata: {flutter_device_search_url}"
+    );
+
+    let mut flutter_device_response = serde_json::Value::Null;
+    let mut flutter_device_hits = 0u64;
+    let flutter_device_start = Instant::now();
+
+    while flutter_device_start.elapsed() < Duration::from_secs(30) {
+        if let Ok(resp) = ureq::get(&flutter_device_search_url)
+            .set("Authorization", &opensearch_auth)
+            .call()
+        {
+            if let Ok(json) = resp.into_json::<serde_json::Value>() {
+                flutter_device_response = json;
+                flutter_device_hits = flutter_device_response["hits"]["total"]["value"]
+                    .as_u64()
+                    .unwrap_or(0);
+                if flutter_device_hits > 0 {
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+
+    assert!(
+        flutter_device_hits > 0,
+        "Expected at least 1 Flutter device document in mobile-devices-* with device_id '{flutter_device_id}', \
+         but got 0 hits.\nFull response:\n{flutter_device_response:#}"
+    );
+
+    let flutter_device_src = &flutter_device_response["hits"]["hits"][0]["_source"];
+    assert_eq!(
+        flutter_device_src["event_type"], "system_startup",
+        "Flutter device event_type must be system_startup"
+    );
+    assert_eq!(
+        flutter_device_src["log_index_prefix"], "mobile-devices-dev.femrek.exampleapp.dev",
+        "Flutter device log_index_prefix must match"
+    );
+    assert_eq!(
+        flutter_device_src["device_id"], flutter_device_id,
+        "Flutter device_id must match"
+    );
+    assert_eq!(
+        flutter_device_src["metadata"]["identifier"], "dev.femrek.exampleapp.dev",
+        "Flutter device metadata.identifier must match"
+    );
+
+    eprintln!(
+        "[e2e] ✓ Found {flutter_device_hits} Flutter device document(s) in mobile-devices-* — full E2E test passed!"
+    );
 
     // `_stack` is dropped here → `docker compose down -v` runs automatically.
 }
