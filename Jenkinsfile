@@ -16,12 +16,6 @@ pipeline {
         stage('CI Pipeline') {
             stages {
                 stage('Test logger_gateway') {
-                    when {
-                        anyOf {
-                            changeset "logger_gateway/**"
-                            changeset "Jenkinsfile"
-                        }
-                    }
                     steps {
                         script {
                             echo 'Running logger_gateway unit tests...'
@@ -31,12 +25,6 @@ pipeline {
                 }
 
                 stage('Test validation_worker') {
-                    when {
-                        anyOf {
-                            changeset "validation_worker/**"
-                            changeset "Jenkinsfile"
-                        }
-                    }
                     steps {
                         script {
                             echo 'Running validation_worker unit and integration tests...'
@@ -46,12 +34,6 @@ pipeline {
                 }
 
                 stage('Test auth_worker') {
-                    when {
-                        anyOf {
-                            changeset "auth_worker/**"
-                            changeset "Jenkinsfile"
-                        }
-                    }
                     steps {
                         script {
                             echo 'Running auth_worker unit tests...'
@@ -61,18 +43,6 @@ pipeline {
                 }
 
                 stage('Test E2E') {
-                    when {
-                        anyOf {
-                            changeset "logger_gateway/**"
-                            changeset "validation_worker/**"
-                            changeset "auth_worker/**"
-                            changeset "docker/**"
-                            changeset "e2e/**"
-                            changeset "mobile/remote_logging/**"
-                            changeset "mobile/flutter_remote_logging/**"
-                            changeset "Jenkinsfile"
-                        }
-                    }
                     steps {
                         script {
                             echo 'Running full-stack E2E tests (backend + flutter_remote_logging)...'
