@@ -369,7 +369,7 @@ fn query_opensearch_flutter_logs(
 ) -> Option<serde_json::Value> {
     let url = format!("{opensearch_url}/mobile-logs-*/_search");
     let query_body = serde_json::json!({
-        "size": 100,
+        "size": 200,
         "query": {
             "match_phrase_prefix": {
                 "message": marker_prefix
@@ -780,8 +780,13 @@ fn e2e_full_pipeline_log_reaches_opensearch() {
         "Flutter E2E report 'expected_logs' must not be empty"
     );
 
-    let mut expected_by_message: HashMap<String, (String, String)> = HashMap::new();
+    let mut expected_by_message: HashMap<String, (String, String, String)> = HashMap::new();
+    let mut expected_order: Vec<String> = Vec::with_capacity(expected_logs_json.len());
     for entry in expected_logs_json {
+        let scenario = entry["scenario"]
+            .as_str()
+            .unwrap_or("unspecified")
+            .to_string();
         let msg = entry["message"]
             .as_str()
             .expect("expected_logs item missing 'message'")
@@ -794,7 +799,8 @@ fn e2e_full_pipeline_log_reaches_opensearch() {
             .as_str()
             .expect("expected_logs item missing 'logger_name'")
             .to_string();
-        expected_by_message.insert(msg, (level, logger_name));
+        expected_order.push(msg.clone());
+        expected_by_message.insert(msg, (scenario, level, logger_name));
     }
     let expected_count = expected_by_message.len();
 
@@ -835,17 +841,11 @@ fn e2e_full_pipeline_log_reaches_opensearch() {
         flutter_search_response = json;
     }
 
-    assert_eq!(
-        flutter_total_hits,
-        expected_count as u64,
-        "Expected exactly {expected_count} Flutter plugin logs in OpenSearch (no missing, no duplicates), \
-         but found {flutter_total_hits}.\nFull search response:\n{flutter_search_response:#}"
-    );
-
     let hits = flutter_search_response["hits"]["hits"]
         .as_array()
         .expect("OpenSearch response missing hits.hits array");
     let mut seen_counts: HashMap<String, usize> = HashMap::new();
+    let mut unexpected_messages: Vec<String> = Vec::new();
 
     for hit in hits {
         let src = &hit["_source"];
@@ -855,48 +855,70 @@ fn e2e_full_pipeline_log_reaches_opensearch() {
             .to_string();
         *seen_counts.entry(msg.clone()).or_insert(0) += 1;
 
-        let (expected_level, expected_logger_name) = expected_by_message
-            .get(&msg)
-            .unwrap_or_else(|| panic!("Unexpected Flutter log message indexed: '{msg}'"));
+        let Some((scenario, expected_level, expected_logger_name)) = expected_by_message.get(&msg)
+        else {
+            unexpected_messages.push(msg);
+            continue;
+        };
 
         assert_eq!(
             src["level"].as_str(),
             Some(expected_level.as_str()),
-            "Log level mismatch for message '{msg}'"
+            "[scenario={scenario}] Log level mismatch for message '{msg}'"
         );
         assert_eq!(
             src["loggerName"].as_str(),
             Some(expected_logger_name.as_str()),
-            "loggerName mismatch for message '{msg}'"
+            "[scenario={scenario}] loggerName mismatch for message '{msg}'"
         );
         assert_eq!(
             src["deviceIdJwt"].as_str(),
             Some(flutter_device_id.as_str()),
-            "deviceIdJwt mismatch for message '{msg}'"
+            "[scenario={scenario}] deviceIdJwt mismatch for message '{msg}'"
         );
         assert!(
             src["sessionId"]
                 .as_str()
                 .map(|s| !s.is_empty())
                 .unwrap_or(false),
-            "sessionId must be non-empty for message '{msg}'"
+            "[scenario={scenario}] sessionId must be non-empty for message '{msg}'"
         );
         assert!(
             src["sessionIdJwt"]
                 .as_str()
                 .map(|s| !s.is_empty())
                 .unwrap_or(false),
-            "sessionIdJwt must be non-empty for message '{msg}'"
+            "[scenario={scenario}] sessionIdJwt must be non-empty for message '{msg}'"
         );
     }
 
-    for expected_msg in expected_by_message.keys() {
+    let mut count_mismatches: Vec<String> = Vec::new();
+    for expected_msg in &expected_order {
         let count = seen_counts.get(expected_msg).copied().unwrap_or(0);
-        assert_eq!(
-            count, 1,
-            "Expected message '{expected_msg}' to appear exactly once in OpenSearch, but found {count} times"
-        );
+        if count != 1 {
+            let (scenario, _, _) = &expected_by_message[expected_msg];
+            count_mismatches.push(format!(
+                "  - [scenario={scenario}] '{expected_msg}': expected 1, found {count}"
+            ));
+        }
     }
+
+    assert!(
+        unexpected_messages.is_empty()
+            && count_mismatches.is_empty()
+            && flutter_total_hits == expected_count as u64,
+        "Flutter plugin E2E log count/duplication check failed \
+         (total_hits={flutter_total_hits}, expected={expected_count}).\n\
+         Mismatches:\n{}\n\
+         Unexpected messages: {:?}\n\
+         Full search response:\n{flutter_search_response:#}",
+        if count_mismatches.is_empty() {
+            "  (none)".to_string()
+        } else {
+            count_mismatches.join("\n")
+        },
+        unexpected_messages,
+    );
 
     eprintln!(
         "[e2e] ✓ All {expected_count} Flutter plugin logs delivered to mobile-logs-* with zero duplicates!"
